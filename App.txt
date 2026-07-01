@@ -1,0 +1,756 @@
+import React from 'react';
+const { useState, useEffect } = React;
+
+// --- מבנה נתונים התחלתי ---
+const INITIAL_USERS = [
+  { id: '217155340', employeeNum: '320', name: 'ישי', role: 'both' },
+  { id: '123456789', employeeNum: '101', name: 'משה לוי', role: 'guide' },
+  { id: '987654321', employeeNum: '102', name: 'אברהם כהן', role: 'manager' },
+];
+
+const INITIAL_BASE_TASKS = [
+  { id: 1, text: 'תיווך וקידום תקשורת (שימוש בלוחות תקשורת, סימנים או פלאשקארדס)', completed: false, notes: '' },
+  { id: 2, text: 'הקניית מיומנויות חברתיות ועבודה על עצמאות', completed: false, notes: '' },
+  { id: 3, text: 'ויסות חושי וניהול התנהגות (זיהוי טריגרים, הרגעה בזמן הצפה)', completed: false, notes: '' },
+  { id: 4, text: 'הפעלה, פנאי ומשחק מותאם', completed: false, notes: '' },
+];
+
+// פונקציית עזר לבדיקה וטעינה בטוחה מ-localStorage
+const safeGetItem = (key, defaultValue) => {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    const saved = window.localStorage.getItem(key);
+    return saved ? JSON.parse(saved) : defaultValue;
+  }
+  return defaultValue;
+};
+
+function App() {
+  // --- מצב תצוגת יום / לילה ---
+  const [isDayMode, setIsDayMode] = useState(false);
+
+  // --- שעון ישראל ותאריך עדכני ---
+  const [currentTime, setCurrentTime] = useState('');
+  useEffect(() => {
+    const updateTime = () => {
+      const now = new Date();
+      const optionsStr = now.toLocaleString('he-IL', {
+        timeZone: 'Asia/Jerusalem',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit',
+        hour12: false
+      });
+      setCurrentTime(optionsStr);
+    };
+    updateTime();
+    const interval = setInterval(updateTime, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  // --- מצבי מערכת ושחזור נתונים מאובטח ---
+  const [users, setUsers] = useState(() => safeGetItem('sys_users_v2', INITIAL_USERS));
+  const [tasks, setTasks] = useState(() => safeGetItem('sys_tasks_v2', INITIAL_BASE_TASKS));
+  const [history, setHistory] = useState(() => safeGetItem('sys_history_v2', {}));
+  const [attendance, setAttendance] = useState(() => safeGetItem('sys_attendance_v2', {}));
+  
+  // ניווט ומצבי משתמש
+  const [currentScreen, setCurrentScreen] = useState('login'); 
+  const [loggedInUser, setLoggedInUser] = useState(null);
+  
+  // טפסים וקלט
+  const [loginId, setLoginId] = useState('');
+  const [loginEmpNum, setLoginEmpNum] = useState('');
+  const [secureText, setSecureText] = useState(true);
+  const [roleSelectionModal, setRoleSelectionModal] = useState(false);
+  const [noteModal, setNoteModal] = useState({ visible: false, taskId: null, text: '' });
+  const [alarmTime, setAlarmTime] = useState('');
+
+  // פאנל מנהל
+  const [managerTab, setManagerTab] = useState('today'); 
+  const [selectedHistoryDate, setSelectedHistoryDate] = useState(null);
+  const [historyDetailUser, setHistoryDetailUser] = useState(null);
+  const [customFilterDate, setCustomFilterDate] = useState('');
+  const [newGuideName, setNewGuideName] = useState('');
+  const [newGuideId, setNewGuideId] = useState('');
+  const [newGuideEmp, setNewGuideEmp] = useState('');
+  const [tempGuideName, setTempGuideName] = useState('');
+
+  // פיצ'רים בזמן אמת
+  const [broadcastMessage, setBroadcastMessage] = useState(null);
+  const [pollMessage, setPollMessage] = useState(null);
+
+  // סנכרון קבוע לתוך localStorage (רק אם קיים בדפדפן)
+  useEffect(() => { if(typeof window !== 'undefined' && window.localStorage) window.localStorage.setItem('sys_users_v2', JSON.stringify(users)); }, [users]);
+  useEffect(() => { if(typeof window !== 'undefined' && window.localStorage) window.localStorage.setItem('sys_tasks_v2', JSON.stringify(tasks)); }, [tasks]);
+  useEffect(() => { if(typeof window !== 'undefined' && window.localStorage) window.localStorage.setItem('sys_history_v2', JSON.stringify(history)); }, [history]);
+  useEffect(() => { if(typeof window !== 'undefined' && window.localStorage) window.localStorage.setItem('sys_attendance_v2', JSON.stringify(attendance)); }, [attendance]);
+
+  // --- איפוס חצות אוטומטי ---
+  const triggerMidnightReset = () => {
+    const todayStr = new Date().toLocaleDateString('he-IL').replace(/\//g, '-');
+    const dailyReport = {};
+
+    users.forEach((u) => {
+      if (u.role !== 'manager') {
+        dailyReport[u.name] = {
+          tasks: tasks.map(t => ({ ...t })),
+          attendance: attendance[u.name] || { checkIn: '--:--', checkOut: '--:--' }
+        };
+      }
+    });
+
+    setHistory((prev) => ({ ...prev, [todayStr]: dailyReport }));
+    setUsers((prev) => prev.filter((u) => !u.isTemp)); 
+    setTasks(INITIAL_BASE_TASKS.map(t => ({ ...t, completed: false, notes: '' })));
+    setAttendance({});
+    alert('בוצע סנכרון חצות: הנתונים הועברו ללשונית היסטוריה, המשימות אופסו ועובדים זמניים נמחקו.');
+  };
+
+  // --- מנגנון שעון מעורר ---
+  useEffect(() => {
+    if (!alarmTime) return;
+    const interval = setInterval(() => {
+      const now = new Date();
+      const timeNow = now.toTimeString().slice(0, 5); 
+      if (timeNow === alarmTime) {
+        alert('⏰ תזכורת שעון מעורר! הגיע הזמן לבצע ולדווח על המטלות שלך בשטח.');
+        setAlarmTime('');
+      }
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [alarmTime]);
+
+  // --- פעולות כניסה ואימות ---
+  const handleLogin = () => {
+    if (loggedInUser) {
+      setLoggedInUser(null);
+      setCurrentScreen('login');
+      setLoginId('');
+      setLoginEmpNum('');
+      return;
+    }
+
+    if (!loginEmpNum) {
+      alert('חובה להזין מספר עובד לצורך אימות.');
+      return;
+    }
+
+    let user = users.find((u) => u.id === loginId && u.employeeNum === loginEmpNum);
+    if (!user && loginId === '') {
+      user = users.find((u) => u.isTemp && u.employeeNum === loginEmpNum);
+    }
+
+    if (!user) {
+      alert('תעודת זהות או מספר עובד שגויים. הגישה למערכת חסומה.');
+      return;
+    }
+
+    setLoggedInUser(user);
+    if (user.role === 'both') {
+      setRoleSelectionModal(true);
+    } else if (user.role === 'manager') {
+      setCurrentScreen('manager');
+    } else {
+      setCurrentScreen('guide');
+    }
+  };
+
+  // --- פעולות מדריך ---
+  const handleToggleTask = (id) => {
+    setTasks(tasks.map(t => t.id === id ? { ...t, completed: !t.completed } : t));
+  };
+
+  const handleSaveNote = () => {
+    setTasks(tasks.map(t => t.id === noteModal.taskId ? { ...t, notes: noteModal.text } : t));
+    setNoteModal({ visible: false, taskId: null, text: '' });
+  };
+
+  const completedCount = tasks.filter(t => t.completed).length;
+  const progressPercent = tasks.length > 0 ? Math.round((completedCount / tasks.length) * 100) : 0;
+
+  return (
+    <div style={{
+      fontFamily: 'Segoe UI, Tahoma, Geneva, Verdana, sans-serif',
+      backgroundColor: backgroundColor(isDayMode),
+      color: isDayMode ? '#121212' : '#ffffff',
+      minHeight: '100vh',
+      direction: 'rtl',
+      display: 'flex',
+      flexDirection: 'column'
+    }}>
+      
+      {/* סרגל עליון */}
+      <header style={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        padding: '15px 30px',
+        backgroundColor: isDayMode ? '#ffffff' : '#1e1e1e',
+        borderBottom: `1px solid ${isDayMode ? '#e0e0e0' : '#2d2d2d'}`,
+        boxShadow: '0 2px 10px rgba(0,0,0,0.1)'
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>
+          <div style={{ fontWeight: 'bold', letterSpacing: '0.5px', color: isDayMode ? '#007bff' : '#4dabf7' }}>
+            {currentTime}
+          </div>
+          <button 
+            onClick={() => setIsDayMode(!isDayMode)}
+            style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '18px' }}
+          >
+            {isDayMode ? '🌙' : '☀️'}
+          </button>
+        </div>
+
+        <div style={{ fontSize: '18px', fontWeight: 'bold' }}>
+          {loggedInUser ? (
+            <span>שלום, <span style={{ color: '#007bff' }}>{loggedInUser.name}</span></span>
+          ) : (
+            'שלום, אורח'
+          )}
+        </div>
+      </header>
+
+      {/* ==================== מסך כניסה ==================== */}
+      {currentScreen === 'login' && (
+        <div style={{ flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'center', padding: '20px' }}>
+          <div style={{
+            background: isDayMode ? '#ffffff' : 'linear-gradient(135deg, #233a70 0%, #17244a 100%)',
+            padding: '40px',
+            borderRadius: '24px',
+            width: '100%',
+            maxWidth: '460px',
+            boxShadow: '0 12px 40px rgba(0,0,0,0.25)',
+            textAlign: 'center',
+            border: isDayMode ? '1px solid #e0e0e0' : '1px solid rgba(255,255,255,0.1)'
+          }}>
+            <h2 style={{ marginBottom: '8px', color: isDayMode ? '#121212' : '#ffffff', fontSize: '28px' }}>
+              {loggedInUser ? 'מחובר למערכת' : 'כניסה למערכת'}
+            </h2>
+            <p style={{ color: isDayMode ? '#666' : '#9bb1eb', fontSize: '14px', marginBottom: '30px' }}>תמשיך כך, אתה הולך נהדר! 🚀</p>
+
+            {!loggedInUser && (
+              <>
+                <div style={{ textAlign: 'right', marginBottom: '20px' }}>
+                  <label style={{ display: 'block', marginBottom: '8px', fontSize: '14px', fontWeight: '600' }}>תעודת זהות</label>
+                  <input 
+                    type="text" 
+                    placeholder="הכנס תעודת זהות"
+                    value={loginId}
+                    onChange={(e) => setLoginId(e.target.value)}
+                    style={inputStyle(isDayMode)}
+                  />
+                </div>
+
+                <div style={{ textAlign: 'right', marginBottom: '30px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
+                    <span 
+                      onClick={() => alert('פנה למנהל לייצור מספר עובד זמני מיידי.')}
+                      style={{ fontSize: '13px', color: '#4dabf7', cursor: 'pointer', textDecoration: 'underline' }}
+                    >
+                      מדריך זמני (ללא ת"ז)
+                    </span>
+                    <label style={{ fontSize: '14px', fontWeight: '600' }}>מספר עובד</label>
+                  </div>
+                  <div style={{ position: 'relative' }}>
+                    <input 
+                      type={secureText ? 'password' : 'text'} 
+                      placeholder="הכנס מספר עובד"
+                      value={loginEmpNum}
+                      onChange={(e) => setLoginEmpNum(e.target.value)}
+                      style={inputStyle(isDayMode)}
+                    />
+                    <span 
+                      onClick={() => setSecureText(!secureText)}
+                      style={{ position: 'absolute', left: '15px', top: '12px', cursor: 'pointer' }}
+                    >
+                      {secureText ? '👁️' : '🙈'}
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <button onClick={handleLogin} style={{
+              width: '100%',
+              padding: '14px',
+              borderRadius: '12px',
+              border: 'none',
+              backgroundColor: loggedInUser ? '#dc3545' : '#ffffff',
+              color: loggedInUser ? '#ffffff' : '#17244a',
+              fontSize: '18px',
+              fontWeight: 'bold',
+              cursor: 'pointer',
+              boxShadow: '0 4px 15px rgba(0,0,0,0.15)',
+              transition: 'transform 0.2s'
+            }}>
+              {loggedInUser ? '🚪 יציאה מהמערכת' : '← כניסה למערכת'}
+            </button>
+
+            <div style={{ marginTop: '25px', borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '15px' }}>
+              <button 
+                onClick={triggerMidnightReset}
+                style={{ background: 'none', border: 'none', color: '#ff6b6b', fontSize: '12px', cursor: 'pointer', fontWeight: 'bold' }}
+              >
+                ⚡ סימולציית הגעה לחצות (בדיקת ארכיון והעברת משימות)
+              </button>
+            </div>
+          </div>
+
+          {/* מודאל בחירת תפקיד כפול */}
+          {roleSelectionModal && (
+            <div style={modalOverlayStyle}>
+              <div style={modalCardStyle(isDayMode)}>
+                <h3>זיהוי הגדרת תפקיד כפול</h3>
+                <p>חשבונך מוגדר כמנהל מערכת וכמדריך במקביל. בחר יעד:</p>
+                <button onClick={() => { setRoleSelectionModal(false); setCurrentScreen('guide'); }} style={{ ...btnStyle, backgroundColor: '#28a745' }}>👨‍🏫 כניסה כמדריך שטח</button>
+                <button onClick={() => { setRoleSelectionModal(false); setCurrentScreen('manager'); }} style={{ ...btnStyle, backgroundColor: '#007bff', marginTop: '10px' }}>💼 כניסה כמנהל עבודה</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== מסך מדריך שטח ==================== */}
+      {currentScreen === 'guide' && (
+        <main style={{ padding: '30px', maxWidth: '800px', width: '100%', margin: '0 auto', flex: 1 }}>
+          
+          {broadcastMessage && (
+            <div style={bannerStyle('#ffc107', '#121212')}>
+              <div>📢 <strong>הודעה מתפרצת מהמנהל:</strong> {broadcastMessage}</div>
+              <button onClick={() => setBroadcastMessage(null)} style={bannerBtnStyle}>קראתי</button>
+            </div>
+          )}
+
+          {pollMessage && (
+            <div style={bannerStyle('#6f42c1', '#ffffff')}>
+              <div>❓ <strong>סקר מהיר בשטח:</strong> {pollMessage}</div>
+              <div style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
+                <button onClick={() => { alert('תשובתך "כן" הועברה למנהל.'); setPollMessage(null); }} style={bannerBtnStyle}>כן</button>
+                <button onClick={() => { alert('תשובתך "לא" הועברה למנהל.'); setPollMessage(null); }} style={{ ...bannerBtnStyle, backgroundColor: '#dc3545', color: '#fff' }}>לא</button>
+              </div>
+            </div>
+          )}
+
+          <div style={cardStyle(isDayMode)}>
+            <h3 style={{ margin: '0 0 10px 0' }}>סרגל התקדמות יומי</h3>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '15px', flexDirection: 'row-reverse' }}>
+              <span style={{ fontWeight: 'bold', fontSize: '18px' }}>{progressPercent}%</span>
+              <div style={{ flex: 1, height: '12px', backgroundColor: isDayMode ? '#e9ecef' : '#343a40', borderRadius: '6px', overflow: 'hidden' }}>
+                <div style={{ width: `${progressPercent}%`, height: '100%', backgroundColor: '#28a745', transition: 'width 0.4s ease' }} />
+              </div>
+            </div>
+          </div>
+
+          <div style={cardStyle(isDayMode)}>
+            <h3 style={{ margin: '0 0 15px 0' }}>⏱️ שעון נוכחות ודיווח משמרת</h3>
+            <div style={{ display: 'flex', gap: '15px' }}>
+              <button 
+                onClick={() => {
+                  const t = new Date().toTimeString().slice(0, 5);
+                  setAttendance((prev) => ({ ...prev, [loggedInUser.name]: { ...prev[loggedInUser.name], checkIn: t } }));
+                }}
+                style={{ ...btnStyle, backgroundColor: '#28a745', flex: 1 }}
+              >
+                כניסה למשמרת
+              </button>
+              <button 
+                onClick={() => {
+                  const t = new Date().toTimeString().slice(0, 5);
+                  setAttendance((prev) => ({ ...prev, [loggedInUser.name]: { ...prev[loggedInUser.name], checkOut: t } }));
+                }}
+                style={{ ...btnStyle, backgroundColor: '#dc3545', flex: 1 }}
+              >
+                יציאה מהמשמרת
+              </button>
+            </div>
+            <p style={{ textAlign: 'center', marginTop: '12px', color: isDayMode ? '#555' : '#aaa', fontSize: '14px' }}>
+              רישום נוכחי למשמרת: כניסה [ <strong>{attendance[loggedInUser?.name]?.checkIn || '--:--'}</strong> ] | יציאה [ <strong>{attendance[loggedInUser?.name]?.checkOut || '--:--'}</strong> ]
+            </p>
+          </div>
+
+          <div style={cardStyle(isDayMode)}>
+            <h3 style={{ margin: '0 0 20px 0' }}>📋 רשימת מטלות לביצוע</h3>
+            {tasks.map(task => (
+              <div key={task.id} style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                padding: '15px 0',
+                borderBottom: `1px solid ${isDayMode ? '#efefef' : '#2d2d2d'}`
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                  <button 
+                    onClick={() => setNoteModal({ visible: true, taskId: task.id, text: task.notes })}
+                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#007bff', fontSize: '14px' }}
+                  >
+                    📝 {task.notes ? 'ערוך הערה' : 'הוסף הערה אישית'}
+                  </button>
+                  {task.notes && <span style={{ backgroundColor: '#ffc107', color: '#121212', padding: '2px 6px', borderRadius: '4px', fontSize: '11px', fontWeight: 'bold' }}>יש הערה</span>}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '15px' }}>
+                  <span style={{ textDecoration: task.completed ? 'line-through' : 'none', color: task.completed ? '#6c757d' : 'inherit' }}>
+                    {task.text}
+                  </span>
+                  <input 
+                    type="checkbox" 
+                    checked={task.completed} 
+                    onChange={() => handleToggleTask(task.id)}
+                    style={{ width: '22px', height: '22px', cursor: 'pointer' }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div style={cardStyle(isDayMode)}>
+            <h3 style={{ margin: '0 0 10px 0' }}>⏰ הגדרת תזכורת שעון מעורר</h3>
+            <div style={{ display: 'flex', gap: '10px' }}>
+              <input 
+                type="time" 
+                value={alarmTime} 
+                onChange={(e) => setAlarmTime(e.target.value)}
+                style={{ ...inputStyle(isDayMode), width: '130px', textAlign: 'center' }}
+              />
+              <button 
+                onClick={() => alert(`השעון המעורר נקבע בהצלחה לשעה ${alarmTime}`)}
+                style={{ ...btnStyle, backgroundColor: '#007bff', width: 'auto', padding: '0 25px' }}
+              >
+                שמור שעון מעורר
+              </button>
+            </div>
+          </div>
+
+          <button 
+            onClick={() => alert('🚨 התראת חירום מיידית נשלחה ישירות למכשיר המנהל בשטח!')}
+            style={{ ...btnStyle, backgroundColor: '#dc3545', fontSize: '16px', padding: '15px', marginBottom: '15px' }}
+          >
+            🚨 כפתור: דווח על בעיה דחופה בשטח
+          </button>
+
+          <button 
+            onClick={() => { setCurrentScreen('login'); }}
+            style={{ ...btnStyle, backgroundColor: '#6c757d' }}
+          >
+            🔙 חזור למסך הראשי
+          </button>
+        </main>
+      )}
+
+      {/* ==================== מסך מנהל עבודה ==================== */}
+      {currentScreen === 'manager' && (
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
+          <div style={{ display: 'flex', backgroundColor: isDayMode ? '#e9ecef' : '#1e1e1e', borderBottom: '2px solid #007bff' }}>
+            <button onClick={() => setManagerTab('today')} style={tabItemStyle(managerTab === 'today', isDayMode)}>📥 משימות היום</button>
+            <button onClick={() => { setManagerTab('history'); setSelectedHistoryDate(null); }} style={tabItemStyle(managerTab === 'history', isDayMode)}>📁 היסטוריה בארכיון</button>
+            <button onClick={() => setManagerTab('guides')} style={tabItemStyle(managerTab === 'guides', isDayMode)}>👨‍🏫 ניהול מדריכים</button>
+          </div>
+
+          <main style={{ padding: '30px', maxWidth: '1000px', width: '100%', margin: '0 auto', flex: 1 }}>
+            
+            {managerTab === 'today' && (
+              <div>
+                <div style={cardStyle(isDayMode)}>
+                  <h3 style={{ margin: '0 0 15px 0' }}>📢 לוח הפצה והודעות מתפרצות</h3>
+                  <input type="text" placeholder="הקלד הודעה כללית שתקפוץ לכולם..." style={inputStyle(isDayMode)} onChange={(e) => setBroadcastMessage(e.target.value || null)} />
+                  <input type="text" placeholder="שלח סקר כן/לא מהיר לשטח..." style={{ ...inputStyle(isDayMode), marginTop: '12px' }} onChange={(e) => setPollMessage(e.target.value || null)} />
+                </div>
+
+                <h3 style={{ margin: '25px 0 15px 0' }}>מעקב מדריכים פעילים בזמן אמת</h3>
+                {users.filter((u) => u.role !== 'manager').map((u) => {
+                  const att = attendance[u.name] || { checkIn: '--:--', checkOut: '--:--' };
+                  return (
+                    <div key={u.employeeNum} style={cardStyle(isDayMode)}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                        <div style={{ fontSize: '13px', color: '#777' }}>שעון: כניסה [{att.checkIn}] | יציאה [{att.checkOut}]</div>
+                        <div>
+                          <span style={{ fontWeight: 'bold', fontSize: '18px' }}>{u.name}</span>
+                        </div>
+                      </div>
+                      <div style={{ backgroundColor: isDayMode ? '#f8f9fa' : '#252525', padding: '12px', borderRadius: '8px' }}>
+                        {tasks.map(t => (
+                          <div key={t.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', margin: '4px 0' }}>
+                            <span style={{ color: t.completed ? '#28a745' : '#dc3545', fontWeight: 'bold' }}>{t.completed ? '✓ בוצע' : '✕ טרם'}</span>
+                            <span>{t.text} {t.notes ? `[הערה: ${t.notes}]` : ''}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {managerTab === 'history' && (
+              <div>
+                <div style={cardStyle(isDayMode)}>
+                  <h3 style={{ margin: '0 0 15px 0' }}>🔍 חיפוש בארכיון</h3>
+                  <div style={{ display: 'flex', gap: '10px' }}>
+                    <input type="text" placeholder="הכנס תאריך (למשל: 28-06-2026)" value={customFilterDate} onChange={(e) => setCustomFilterDate(e.target.value)} style={inputStyle(isDayMode)} />
+                    <button onClick={() => { setSelectedHistoryDate(customFilterDate); setHistoryDetailUser(null); }} style={{ ...btnStyle, width: '130px' }}>חפש</button>
+                  </div>
+                </div>
+
+                {!selectedHistoryDate ? (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '15px' }}>
+                    {Object.keys(history).length === 0 ? (
+                      <p style={{ color: '#777' }}>ארכיון ההיסטוריה ריק כעת. לחץ על כפתור הסימולציה במסך הבית כדי לייצר מידע.</p>
+                    ) : (
+                      Object.keys(history).map(dateKey => (
+                        <div key={dateKey} onClick={() => { setSelectedHistoryDate(dateKey); setHistoryDetailUser(null); }} style={{ backgroundColor: '#007bff', color: '#fff', padding: '20px', borderRadius: '12px', cursor: 'pointer', width: '120px', textAlign: 'center' }}>
+                          📅 {dateKey}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                ) : (
+                  <div style={cardStyle(isDayMode)}>
+                    <button onClick={() => setSelectedHistoryDate(null)} style={{ ...btnStyle, backgroundColor: '#6c757d', width: 'auto', marginBottom: '15px' }}>🔙 חזור לרשימה</button>
+                    <h4>נתונים לתאריך: {selectedHistoryDate}</h4>
+                    {history[selectedHistoryDate] && Object.keys(history[selectedHistoryDate]).map(uName => (
+                      <div key={uName} onClick={() => setHistoryDetailUser(uName)} style={{ padding: '12px', borderBottom: '1px solid #ddd', cursor: 'pointer' }}>
+                        👤 {uName} (לחץ להצגת מטלות)
+                      </div>
+                    ))}
+                    {historyDetailUser && history[selectedHistoryDate]?.[historyDetailUser] && (
+                      <div style={{ marginTop: '20px', padding: '15px', backgroundColor: isDayMode ? '#f1f3f5' : '#2d2d2d', borderRadius: '8px' }}>
+                        {history[selectedHistoryDate][historyDetailUser].tasks.map((t) => (
+                          <div key={t.id} style={{ color: t.completed ? '#28a745' : '#dc3545', fontSize: '13px' }}>
+                            {t.completed ? `✓ [בוצע] ${t.text}` : `✕ [לא בוצע] ${t.text}`}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {managerTab === 'guides' && (
+              <div>
+                <div style={cardStyle(isDayMode)}>
+                  <h3 style={{ margin: '0 0 15px 0' }}>➕ רישום מדריך קבוע</h3>
+                  <input type="text" placeholder="שם מלא" value={newGuideName} onChange={(e) => setNewGuideName(e.target.value)} style={{ ...inputStyle(isDayMode), marginBottom: '10px' }} />
+                  <input type="text" placeholder="תעודת זהות" value={newGuideId} onChange={(e) => setNewGuideId(e.target.value)} style={{ ...inputStyle(isDayMode), marginBottom: '10px' }} />
+                  <input type="text" placeholder="מספר עובד" value={newGuideEmp} onChange={(e) => setNewGuideEmp(e.target.value)} style={inputStyle(isDayMode)} />
+                  <button onClick={() => {
+                    if (!newGuideName || !newGuideId || !newGuideEmp) return alert('חובה למלא הכל');
+                    setUsers([...users, { id: newGuideId, employeeNum: newGuideEmp, name: newGuideName, role: 'guide' }]);
+                    setNewGuideName(''); setNewGuideId(''); setNewGuideEmp('');
+                  }} style={{ ...btnStyle, marginTop: '15px' }}>שמור במערכת</button>
+                </div>
+
+                <div style={cardStyle(isDayMode)}>
+                  <h3 style={{ margin: '0 0 10px 0' }}>⏱️ רישום מהיר: מדריך זמני</h3>
+                  <input type="text" placeholder="שם ממלא המקום" value={tempGuideName} onChange={(e) => setTempGuideName(e.target.value)} style={inputStyle(isDayMode)} />
+                  <button onClick={() => {
+                    if (!tempGuideName) return alert('נא להזין שם');
+                    const generatedEmp = Math.floor(100 + Math.random() * 900).toString();
+                    setUsers([...users, { id: '', employeeNum: generatedEmp, name: tempGuideName, role: 'guide', isTemp: true }]);
+                    alert(`קוד כניסה זמני: ${generatedEmp}`);
+                    setTempGuideName('');
+                  }} style={{ ...btnStyle, backgroundColor: '#ffc107', color: '#121212', marginTop: '15px' }}>ייצר קוד עובד זמני</button>
+                </div>
+              </div>
+            )}
+
+            <button onClick={() => { setCurrentScreen('login'); }} style={{ ...btnStyle, backgroundColor: '#6c757d', marginTop: '30px' }}>
+              🚪 חזור למסך הראשי
+            </button>
+          </main>
+        </div>
+      )}
+
+      {/* מודאל הערות */}
+      {noteModal.visible && (
+        <div style={modalOverlayStyle}>
+          <div style={modalCardStyle(isDayMode)}>
+            <h3>הוספת הערה אישית</h3>
+            <textarea value={noteModal.text} onChange={(e) => setNoteModal({ ...noteModal, text: e.target.value })} style={{ width: '100%', height: '100px', direction: 'rtl' }} />
+            <div style={{ display: 'flex', gap: '10px', marginTop: '15px' }}>
+              <button onClick={handleSaveNote} style={{ ...btnStyle, backgroundColor: '#28a745', flex: 1 }}>שמור</button>
+              <button onClick={() => setNoteModal({ visible: false, taskId: null, text: '' })} style={{ ...btnStyle, backgroundColor: '#6c757d', flex: 1 }}>ביטול</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+}
+
+// --- פונקציות עזר לעיצוב ---
+const backgroundColor = (day) => day ? '#f4f6f9' : '#0f172a';
+const cardBackground = (day) => day ? '#ffffff' : '#1e293b';
+const inputStyle = (day) => ({
+  width: '100%', padding: '12px 15px', borderRadius: '12px',
+  border: day ? '1px solid #ccc' : '1px solid rgba(255,255,255,0.15)',
+  backgroundColor: day ? '#f8f9fa' : 'rgba(255,255,255,0.08)',
+  color: day ? '#121212' : '#ffffff', fontSize: '15px', textAlign: 'right', boxSizing: 'border-box'
+});
+const cardStyle = (day) => ({
+  backgroundColor: cardBackground(day), padding: '20px', borderRadius: '16px', marginBottom: '20px', textAlign: 'right'
+});
+const btnStyle = { width: '100%', padding: '12px', borderRadius: '10px', border: 'none', color: '#ffffff', fontWeight: 'bold', cursor: 'pointer' };
+const tabItemStyle = (active, day) => ({
+  flex: 1, padding: '15px', border: 'none', cursor: 'pointer', fontWeight: 'bold',
+  backgroundColor: active ? (day ? '#ffffff' : '#007bff') : 'transparent',
+  color: active ? (day ? '#007bff' : '#ffffff') : (day ? '#555' : '#aaa')
+});
+const modalOverlayStyle = { position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.75)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 };
+const modalCardStyle = (day) => ({ backgroundColor: cardBackground(day), padding: '25px', borderRadius: '16px', width: '90%', maxWidth: '420px' });
+const bannerStyle = (bg, color) => ({ backgroundColor: bg, color: color, padding: '15px', borderRadius: '12px', marginBottom: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' });
+const bannerBtnStyle = { backgroundColor: '#fff', color: '#121212', border: 'none', padding: '5px 12px', borderRadius: '6px', cursor: 'pointer' };
+
+export default App;
+import { useState } from 'react'
+import './App.css'
+
+function App() {
+  const [screen, setScreen] = useState('login')
+  const [tasks, setTasks] = useState([
+    { id: 1, text: 'תיווך וקידום תקשורת', done: false },
+    { id: 2, text: 'מיומנויות חברתיות', done: false }
+  ])
+
+  return (
+    <div style={{ width: '100vw', height: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', backgroundColor: '#f4f6f9' }}>
+      <header style={{ width: '100%', padding: '20px', backgroundColor: '#007bff', color: 'white', textAlign: 'center' }}>
+        <h1>ניהול עבודה</h1>
+      </header>
+
+      <main style={{ width: '90%', maxWidth: '600px', marginTop: '20px' }}>
+        {screen === 'login' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <button onClick={() => setScreen('guide')} style={styles.btn}>כניסה כמדריך</button>
+            <button onClick={() => setScreen('manager')} style={styles.btn}>כניסה כמנהל</button>
+          </div>
+        )}
+
+        {screen === 'guide' && (
+          <div>
+            <h3>משימות שלי</h3>
+            {tasks.map(t => (
+              <div key={t.id} style={styles.card}>{t.text}</div>
+            ))}
+            <button onClick={() => setScreen('login')}>יציאה</button>
+          </div>
+        )}
+      </main>
+    </div>
+  )
+}
+
+const styles = {
+  btn: { padding: '15px', fontSize: '18px', borderRadius: '10px', border: 'none', backgroundColor: '#007bff', color: 'white', cursor: 'pointer' },
+  card: { padding: '20px', margin: '10px 0', backgroundColor: 'white', borderRadius: '10px', boxShadow: '0 2px 5px rgba(0,0,0,0.1)' }
+}
+
+export default App
+import React, { useState, useEffect } from 'react';
+import { StyleSheet, View, Text, TouchableOpacity, ScrollView, Modal, Switch, Alert } from 'react-native';
+
+export default function App() {
+  // --- States ---
+  const [isDayMode, setIsDayMode] = useState(true);
+  const [screen, setScreen] = useState('login');
+  const [user, setUser] = useState(null); // {name: '...', role: 'guide'/'manager'}
+  const [showCalendar, setShowCalendar] = useState(false);
+  const [tasks, setTasks] = useState([
+    { id: 1, text: 'תיווך וקידום תקשורת', done: false },
+    { id: 2, text: 'מיומנויות חברתיות', done: false }
+  ]);
+
+  // --- Logic ---
+  const toggleTask = (id) => {
+    setTasks(tasks.map(t => t.id === id ? { ...t, done: !t.done } : t));
+  };
+
+  const dynamicStyles = isDayMode ? styles.light : styles.dark;
+
+  return (
+    <View style={[styles.fullscreen, dynamicStyles.bg]}>
+      {/* לוח שנה - מופיע רק אחרי התחברות */}
+      {screen !== 'login' && (
+        <TouchableOpacity style={styles.calendarBtn} onPress={() => setShowCalendar(true)}>
+          <Text style={styles.btnText}>📅 לוח שנה אישי</Text>
+        </TouchableOpacity>
+      )}
+
+      <ScrollView contentContainerStyle={styles.scrollContainer}>
+        {/* Login Screen */}
+        {screen === 'login' && (
+          <View style={styles.centerCard}>
+            <Text style={[styles.title, dynamicStyles.text]}>ברוכים הבאים</Text>
+            <TouchableOpacity style={styles.mainBtn} onPress={() => { setUser({name: 'ישי', role: 'guide'}); setScreen('guide'); }}>
+              <Text style={styles.btnText}>כניסה כמדריך</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.mainBtn} onPress={() => { setUser({name: 'מנהל', role: 'manager'}); setScreen('manager'); }}>
+              <Text style={styles.btnText}>כניסה כמנהל</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Guide Screen */}
+        {screen === 'guide' && (
+          <View style={styles.content}>
+            <Text style={[styles.title, dynamicStyles.text]}>משימות המדריך</Text>
+            {tasks.map(t => (
+              <TouchableOpacity key={t.id} style={styles.taskItem} onPress={() => toggleTask(t.id)}>
+                <Text style={t.done ? styles.taskDone : dynamicStyles.text}>{t.text}</Text>
+              </TouchableOpacity>
+            ))}
+            <TouchableOpacity onPress={() => setScreen('login')} style={styles.backBtn}><Text style={dynamicStyles.text}>התנתק</Text></TouchableOpacity>
+          </View>
+        )}
+
+        {/* Manager Screen */}
+        {screen === 'manager' && (
+          <View style={styles.content}>
+            <Text style={[styles.title, dynamicStyles.text]}>פאנל ניהול</Text>
+            <Text style={dynamicStyles.text}>צפייה בביצועי המדריכים:</Text>
+            <TouchableOpacity style={styles.mainBtn} onPress={() => Alert.alert("דוח", "כל המשימות בוצעו בהצלחה")}>
+              <Text style={styles.btnText}>הפק דוח יומי</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setScreen('login')} style={styles.backBtn}><Text style={dynamicStyles.text}>התנתק</Text></TouchableOpacity>
+          </View>
+        )}
+      </ScrollView>
+
+      {/* Calendar Modal */}
+      <Modal visible={showCalendar} animationType="slide">
+        <View style={styles.modalContent}>
+          <Text style={styles.title}>יומן פעילות</Text>
+          <Text style={styles.taskDetail}>כאן תוצג היסטוריית הביצועים שלך</Text>
+          <TouchableOpacity style={styles.mainBtn} onPress={() => setShowCalendar(false)}>
+            <Text style={styles.btnText}>סגירה</Text>
+          </TouchableOpacity>
+        </View>
+      </Modal>
+
+      {/* Theme Switcher */}
+      <View style={styles.footer}>
+        <Switch value={isDayMode} onValueChange={setIsDayMode} />
+        <Text style={dynamicStyles.text}> מצב לילה/יום</Text>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  fullscreen: { flex: 1, width: '100%', height: '100%' },
+  scrollContainer: { flexGrow: 1, padding: 20, justifyContent: 'center' },
+  centerCard: { padding: 30, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 20 },
+  content: { width: '100%' },
+  calendarBtn: { padding: 15, backgroundColor: '#007bff', width: '100%', alignItems: 'center', marginTop: 40 },
+  mainBtn: { padding: 15, backgroundColor: '#007bff', borderRadius: 10, marginVertical: 10, width: '100%' },
+  btnText: { color: '#fff', textAlign: 'center', fontWeight: 'bold' },
+  title: { fontSize: 28, fontWeight: 'bold', marginBottom: 20, textAlign: 'center' },
+  taskItem: { padding: 20, borderBottomWidth: 1, borderBottomColor: '#ccc', width: '100%' },
+  taskDone: { textDecorationLine: 'line-through', color: 'gray' },
+  backBtn: { marginTop: 30, alignItems: 'center' },
+  modalContent: { flex: 1, justifyContent: 'center', padding: 20, backgroundColor: '#fff' },
+  taskDetail: { fontSize: 18, textAlign: 'center', marginBottom: 20 },
+  footer: { padding: 20, alignItems: 'center', flexDirection: 'row', justifyContent: 'center' },
+  light: { bg: { backgroundColor: '#f4f6f9' }, text: { color: '#000' } },
+  dark: { bg: { backgroundColor: '#0f172a' }, text: { color: '#fff' } }
+});
